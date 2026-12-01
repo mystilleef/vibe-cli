@@ -46,7 +46,7 @@
     "release": "sh -c 'npm version \"$1\" -m \"chore(release): %s\" && git push --follow-tags' --"
   },
   "dependencies": {
-    "@google/genai": "^2.28.0",
+    "@google/genai": "^3.6.1",
     "commander": "^15.0.0",
     "openai": "^7.32.0"
   },
