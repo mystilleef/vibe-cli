@@ -1,12 +1,10 @@
 ---
-
 name: vibe-constitution
 description: >-
-Manages persistent vibe constitution rules for constraints, safety
-requirements, and preferences surviving across vibe checks. Use when a
-user states a standing rule, a task carries persistent risk
-boundaries, a session resumes with stale rules, or existing rules
-conflict with new directives.
+  Manages persistent vibe constitution rules for constraints, safety
+  requirements, and preferences surviving across vibe checks. Use when a user
+  states a standing rule, a task carries persistent risk boundaries, a session
+  resumes with stale rules, or existing rules conflict with new directives.
 user-invocable: true
 argument-hint: "<rule intent, constraint, or reset reason>"
 ---
@@ -17,11 +15,9 @@ argument-hint: "<rule intent, constraint, or reset reason>"
 
 - User states a constraint, safety rule, or preference persisting across
   `vibe check` calls.
-- Task includes an irreversible operation or risk boundary guiding later
-  checks.
+- Task includes an irreversible operation or risk boundary guiding later checks.
 - Session resumes requiring rule inspection, refresh, or removal.
-- Existing rules conflict with current task requirements or user
-  direction.
+- Existing rules conflict with current task requirements or user direction.
 
 Skip when no concrete rule-management need exists.
 
@@ -32,15 +28,15 @@ Skip when no concrete rule-management need exists.
 ## Input
 
 - Rule text.
-- Reset reason (for stale or conflicting rules).
-- Scope notes (optional).
+- Reset reason, for stale or conflicting rules.
+- Optional scope notes.
 
 ## Workflow
 
-1. **GATE**—Guard preconditions, executing only for concrete rule
-   changes:
-   - Run `vibe schema` once per session, treating its output as
-     authoritative.
+1. **GATE**—Guard preconditions, skipping runs lacking a concrete
+   rule-management need:
+   - Run `vibe schema` once per session, treating its output as authoritative
+     for commands, options, outputs, and exit codes.
 
 2. **ORIENT**—Anchor goal before execution:
    - Goal: align active constitution rules with target user constraints.
@@ -50,15 +46,15 @@ Skip when no concrete rule-management need exists.
    - Run `vibe constitution get` to retrieve active rules.
    - Compare active rules against target constraints.
    - Classify required action:
-     - Match: requires no mutation, so skip execution.
+     - Match: requires no mutation, so skip `ACT`.
      - Absent: requires `vibe constitution set --rule <text>`.
-     - Stale or conflicting: requires `vibe constitution reset`.
+     - Stale or conflicting: requires `vibe constitution reset` with one
+       `--rule <text>` per retained rule, unrelated rules included.
 
-4. **ACT**—Execute classified command (`vibe constitution set` or
-   `reset`).
+4. **ACT**—Execute classified command (`vibe constitution set` or `reset`).
 
-5. **VERIFY**—Run `vibe constitution get` to confirm active rules match
-   target constraints.
+5. **VERIFY**—Run `vibe constitution get` to confirm active rules match target
+   constraints.
 
 6. **PERSIST**—Confirm state update in local session store.
 
@@ -66,24 +62,24 @@ Skip when no concrete rule-management need exists.
 
 ## Directives
 
-- Limit rules to durable constraints only.
+- Optimize all operations for agent, token, and context efficiency.
+- Limit rules to durable constraints, excluding transient task instructions.
 - Phrase rules unambiguously for later agent consumption.
 - **IMPORTANT:** Return the result to the caller.
 
 ## Constraints
 
-- Exclude duplicate schema output from this skill.
+- Never duplicate live `vibe schema` output in this skill.
 - Inspect existing rules before applying mutations.
-- Use `reset` to clear or replace rules instead of stacking replacement
-  rules via `set`.
+- Use `reset` to clear or replace rules instead of stacking replacement rules
+  via `set`.
 - Keep rules atomic (one constraint per rule flag).
-- Exclude transient task instructions.
-- Avoid invoking `vibe check` or `vibe learn` inside this skill.
+- Never invoke `vibe check` or `vibe learn` inside this skill.
 
 ## Verification
 
-- Loaded schema before executing commands.
-- Inspected existing rules before applying changes.
-- Verified that final rules match target constraints exactly.
-- Removed stale and conflicting rules.
-- Avoided `vibe check` and `vibe learn` invocations.
+- `vibe schema` ran once before executing `vibe` commands.
+- `vibe constitution get` ran before any mutation.
+- Final active rules match target constraints, with no extra or missing rule.
+- No stale or conflicting rule remains, and unrelated rules survive.
+- No `vibe check` or `vibe learn` invocation ran.

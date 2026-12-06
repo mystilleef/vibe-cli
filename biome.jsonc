@@ -29,6 +29,21 @@
       "attributePosition": "multiline"
     }
   },
+  "markdown": {
+    "parser": {
+      "frontmatter": true
+    }
+  },
+  "overrides": [
+    {
+      "includes": ["**/*.md"],
+      "yaml": {
+        "formatter": {
+          "enabled": false
+        }
+      }
+    }
+  ],
   "assist": {
     "enabled": true,
     "actions": {
