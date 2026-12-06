@@ -1,12 +1,15 @@
 /**
- * Shared harness for direct-execution entry coverage: installs the
- * stdout/stderr/exit spies every entry-boundary test needs, resolves the
- * CLI module path, and owns process-state restoration. Test files get a
- * fresh module registry, so each install re-evaluates the CLI entry block.
+ * Shared harness for direct-entry coverage: installs the stdout/stderr/exit
+ * spies every entry-boundary test needs, isolates HOME, imports the CLI
+ * module, and owns process-state restoration. Tests await `runDirectEntry`
+ * instead of re-evaluating the module, so every rerun exercises the entry
+ * point even though the module registry caches the CLI.
  */
-import { afterAll, beforeAll, mock, spyOn } from "bun:test";
+import { afterAll, beforeAll, beforeEach, mock, spyOn } from "bun:test";
 import { resolve } from "node:path";
 import { createTempHome, type TempHomeContext } from "./tempHome.js";
+
+type CliModule = typeof import("../../src/cli.js");
 
 export interface DirectEntryHarnessOptions {
   /** Extra setup run after the temp HOME exists, before any test. */
@@ -26,22 +29,37 @@ export function installDirectEntryHarness(
     (() => {}) as typeof process.exit,
   );
   const cliPath = resolve(import.meta.dir, "../../src/cli.ts");
-  const previousArgv = process.argv;
   const joined = (calls: readonly unknown[][]): string =>
     calls.map((call) => String(call[0])).join("");
 
   let home: TempHomeContext | undefined;
+  let cliModule: CliModule | undefined;
+
+  const cli = (): CliModule => {
+    if (cliModule === undefined) {
+      throw new Error("CLI module is imported in beforeAll");
+    }
+    return cliModule;
+  };
 
   beforeAll(async () => {
-    // Isolate HOME before the CLI import: module load runs the legacy
-    // dotenv warning probe against the active HOME.
+    // Isolate HOME before the CLI import: a plain import runs the legacy
+    // dotenv warning against the active HOME.
     home = await createTempHome();
     await options.onHome?.(home);
+    cliModule = await import("../../src/cli.js");
+  });
+
+  beforeEach(() => {
+    // Clear module-load and earlier-test output so each test observes only
+    // its own run.
+    stdoutSpy.mockClear();
+    stderrSpy.mockClear();
+    exitSpy.mockClear();
   });
 
   afterAll(async () => {
     mock.restore();
-    process.argv = previousArgv;
     await home?.cleanup();
   });
 
@@ -49,7 +67,10 @@ export function installDirectEntryHarness(
     stdoutSpy,
     stderrSpy,
     exitSpy,
-    cliPath,
+    cli,
+    /** Run the entry point as `bun src/cli.ts ...args` would. */
+    runDirectEntry: (...args: string[]): Promise<void> =>
+      cli().runDirectEntry([process.execPath, cliPath, ...args]),
     /** Every payload written to stdout, concatenated. */
     stdout: () => joined(stdoutSpy.mock.calls),
     /** Every payload written to stderr, concatenated. */

@@ -724,14 +724,26 @@ export async function runCliInProcess(
   });
 }
 
-// Legacy .env diagnostics follow the invocation: plain imports keep the
-// existing module-load warning, and direct runs warn unless their root
-// command is `tldr`. `isDirectCliEntry` is a hoisted declaration.
-const directEntryArgs = isDirectCliEntry(process.argv[1], import.meta.url)
-  ? process.argv.slice(2)
-  : undefined;
-if (directEntryArgs === undefined || !isTldrInvocation(directEntryArgs)) {
-  warnLegacyDotenv();
+/**
+ * Run the CLI as the process entry point on a raw `process.argv`-shaped
+ * `argv`, resolving once parsing settles. Legacy .env diagnostics warn
+ * unless the root command is `tldr`. Successful help/version output already
+ * reached stdout, so it terminates after draining instead of truncating;
+ * parse rejections keep the fatal JSON contract with their original message.
+ */
+export async function runDirectEntry(argv: readonly string[]): Promise<void> {
+  if (!isTldrInvocation(argv.slice(2))) {
+    warnLegacyDotenv();
+  }
+  try {
+    await program.parseAsync(argv);
+  } catch (e: unknown) {
+    if (isSuccessfulOutputTermination(e)) {
+      setExitCode(0);
+      return;
+    }
+    fatal(extractErrorMessage(e));
+  }
 }
 
 /**
@@ -747,16 +759,10 @@ export function isDirectCliEntry(
   return argv1 !== undefined && moduleUrl === pathToFileURL(argv1).href;
 }
 
-// Only run CLI when executed directly, not when imported.
+// Direct runs hand off to the entry point; plain imports keep the
+// module-load legacy .env warning.
 if (isDirectCliEntry(process.argv[1], import.meta.url)) {
-  program.parseAsync(process.argv).catch((e: Error) => {
-    // Successful help/version output already reached stdout; terminate after
-    // it drains instead of truncating it. Parse rejections keep the fatal
-    // JSON contract with their original error message.
-    if (isSuccessfulOutputTermination(e)) {
-      setExitCode(0);
-      return;
-    }
-    fatal(e.message);
-  });
+  void runDirectEntry(process.argv);
+} else {
+  warnLegacyDotenv();
 }
