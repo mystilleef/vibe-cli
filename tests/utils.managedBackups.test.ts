@@ -4,49 +4,37 @@
  * tie-breaks, malformed-name exclusion) is covered through the diagnostics
  * layer; these tests pin the listing-failure branches at the source.
  *
- * `node:fs/promises` is wrapped so `readdir` failures inject deterministically
- * (a vanished directory and an operational fault) while every other call
- * passes through to the real module.
+ * A restorable `readdir` spy injects failures deterministically (a vanished
+ * directory and an operational fault); a mock.module override would outlive
+ * this file and break later suites sharing the module registry.
  */
-import { afterEach, beforeEach, describe, expect, mock, test } from "bun:test";
+import {
+  afterEach,
+  beforeEach,
+  describe,
+  expect,
+  mock,
+  spyOn,
+  test,
+} from "bun:test";
 import { mkdirSync } from "node:fs";
-import * as realFsPromises from "node:fs/promises";
+import * as fsPromises from "node:fs/promises";
 import { join } from "node:path";
+import { makeErrno } from "../src/utils/errors.js";
+import {
+  parseManagedBackupName,
+  readManagedBackupEntries,
+} from "../src/utils/managedBackups.js";
 import { createTempHome, type TempHomeContext } from "./helpers/tempHome.js";
-
-let readdirFault: "none" | "enoent" | "failure" = "none";
-
-mock.module("node:fs/promises", () => ({
-  ...realFsPromises,
-  readdir: async (...args: Parameters<typeof realFsPromises.readdir>) => {
-    if (readdirFault === "enoent") {
-      const error = new Error("injected readdir ENOENT");
-      (error as NodeJS.ErrnoException).code = "ENOENT";
-      throw error;
-    }
-    if (readdirFault === "failure") {
-      const error = new Error("injected readdir failure");
-      (error as NodeJS.ErrnoException).code = "EACCES";
-      throw error;
-    }
-    return realFsPromises.readdir(...args);
-  },
-}));
-
-// Import after mock registration so the module sees the wrapped builtin.
-const { parseManagedBackupName, readManagedBackupEntries } = await import(
-  "../src/utils/managedBackups.js"
-);
 
 let home: TempHomeContext;
 
 beforeEach(async () => {
   home = await createTempHome();
-  readdirFault = "none";
 });
 
 afterEach(async () => {
-  readdirFault = "none";
+  mock.restore();
   await home.cleanup();
 });
 
@@ -88,7 +76,9 @@ describe("readManagedBackupEntries — listing faults", () => {
 
   test("reports an empty inventory when the directory vanishes before listing", async () => {
     mkdirSync(backupsDir(), { recursive: true });
-    readdirFault = "enoent";
+    spyOn(fsPromises, "readdir").mockRejectedValue(
+      makeErrno("ENOENT", "injected readdir ENOENT"),
+    );
 
     await expect(readManagedBackupEntries(backupsDir())).resolves.toEqual({
       ok: true,
@@ -98,7 +88,9 @@ describe("readManagedBackupEntries — listing faults", () => {
 
   test("surfaces a non-ENOENT listing fault as an inventory failure", async () => {
     mkdirSync(backupsDir(), { recursive: true });
-    readdirFault = "failure";
+    spyOn(fsPromises, "readdir").mockRejectedValue(
+      makeErrno("EACCES", "injected readdir failure"),
+    );
 
     await expect(readManagedBackupEntries(backupsDir())).resolves.toEqual({
       ok: false,

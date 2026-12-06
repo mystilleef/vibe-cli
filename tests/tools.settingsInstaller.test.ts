@@ -1,6 +1,14 @@
-import { afterEach, beforeEach, describe, expect, mock, test } from "bun:test";
-import * as realFs from "node:fs";
-import * as realFsPromises from "node:fs/promises";
+import {
+  afterEach,
+  beforeEach,
+  describe,
+  expect,
+  mock,
+  spyOn,
+  test,
+} from "bun:test";
+import * as fsModule from "node:fs";
+import * as fsPromisesModule from "node:fs/promises";
 import {
   chmod,
   mkdir,
@@ -11,14 +19,29 @@ import {
   writeFile,
 } from "node:fs/promises";
 import { join } from "node:path";
+import {
+  installSettings,
+  SettingsInstallError,
+  SettingsInstallValidationError,
+} from "../src/tools/settingsInstaller.js";
+import { withMutatedEnv } from "./helpers/envFixtures.js";
+import { canEnforcePermissions } from "./helpers/permissions.js";
+import {
+  cleanupTempDirs,
+  createSymlinkAncestorTarget,
+  createTempDir,
+  dirExists,
+  fileExists,
+} from "./helpers/skillsTestUtils.js";
 
 // ── Fault-injection seams ──────────────────────────────────────────────────
-// mock.module wraps node:fs and node:fs/promises so tests can (a) prove the
-// installer never reads destination bytes, (b) prove staging bytes are
+// Restorable spies wrap node:fs and node:fs/promises so tests can (a) prove
+// the installer never reads destination bytes, (b) prove staging bytes are
 // written through the exclusively reserved handle and closed before rename,
-// and (c) inject staging write and rename failures deterministically. The
-// real modules are spread through so all other behavior is unchanged. Import
-// the module under test AFTER these registrations so the mocks take effect.
+// and (c) inject staging write and rename failures deterministically. Every
+// other call passes through to the real function. Spies, unlike a
+// mock.module override, are restored after each test and never outlive this
+// file.
 
 let failWriteFile = false;
 let failRename = false;
@@ -37,32 +60,36 @@ const readFileSyncCalls: string[] = [];
 const writeFileCalls: unknown[][] = [];
 const renameCalls: unknown[][] = [];
 
-// Capture real fs functions before mock registration: once mock.module runs,
-// the namespace bindings below resolve to the mocked module.
-const realReadFileSync = realFs.readFileSync;
-const realLstatSync = realFs.lstatSync;
-const realWriteFile = realFsPromises.writeFile;
-const realRename = realFsPromises.rename;
-const realMkdir = realFsPromises.mkdir;
-const realRm = realFsPromises.rm;
-const realAccess = realFsPromises.access;
-const realLstat = realFsPromises.lstat;
+// Capture the real functions before any spy: while a spy is active, the
+// namespace bindings resolve to it.
+const realReadFileSync = fsModule.readFileSync;
+const realLstatSync = fsModule.lstatSync;
+const realWriteFile = fsPromisesModule.writeFile;
+const realRename = fsPromisesModule.rename;
+const realMkdir = fsPromisesModule.mkdir;
+const realAccess = fsPromisesModule.access;
+const realLstat = fsPromisesModule.lstat;
+const realStat = fsPromisesModule.stat;
 
-const trackedReadFileSync = ((path: unknown, ...rest: unknown[]) => {
-  readFileSyncCalls.push(String(path));
-  if (failReadFileSync) {
-    throw new Error("injected readFileSync failure");
-  }
-  return (realReadFileSync as unknown as (...args: unknown[]) => unknown)(
-    path,
-    ...rest,
-  );
-}) as unknown as typeof realFs.readFileSync;
+function installFsSpies(): void {
+  spyOn(fsModule, "readFileSync").mockImplementation(((
+    path: unknown,
+    ...rest: unknown[]
+  ) => {
+    readFileSyncCalls.push(String(path));
+    if (failReadFileSync) {
+      throw new Error("injected readFileSync failure");
+    }
+    return (realReadFileSync as unknown as (...args: unknown[]) => unknown)(
+      path,
+      ...rest,
+    );
+  }) as unknown as typeof fsModule.readFileSync);
 
-mock.module("node:fs", () => ({
-  ...realFs,
-  readFileSync: trackedReadFileSync,
-  lstatSync: ((path: unknown, ...rest: unknown[]) => {
+  spyOn(fsModule, "lstatSync").mockImplementation(((
+    path: unknown,
+    ...rest: unknown[]
+  ) => {
     lstatSyncCallCount++;
     if (
       failLstatSync ||
@@ -77,40 +104,51 @@ mock.module("node:fs", () => ({
       path,
       ...rest,
     );
-  }) as unknown as typeof realFs.lstatSync,
-}));
+  }) as unknown as typeof fsModule.lstatSync);
 
-mock.module("node:fs/promises", () => ({
-  ...realFsPromises,
-  mkdir: async (...args: Parameters<typeof realMkdir>) => {
+  spyOn(fsPromisesModule, "mkdir").mockImplementation((async (
+    ...args: Parameters<typeof realMkdir>
+  ) => {
     if (failMkdir) {
       throw new Error("injected mkdir failure");
     }
     return realMkdir(...args);
-  },
-  writeFile: async (...args: Parameters<typeof realFsPromises.writeFile>) => {
+  }) as typeof realMkdir);
+
+  spyOn(fsPromisesModule, "writeFile").mockImplementation((async (
+    ...args: Parameters<typeof realWriteFile>
+  ) => {
     writeFileCalls.push(args);
     if (failWriteFile) {
       throw new Error("injected staging write failure");
     }
     return realWriteFile(...args);
-  },
-  rename: async (...args: Parameters<typeof realFsPromises.rename>) => {
+  }) as typeof realWriteFile);
+
+  spyOn(fsPromisesModule, "rename").mockImplementation((async (
+    ...args: Parameters<typeof realRename>
+  ) => {
     renameCalls.push(args);
     if (failRename) {
       throw new Error("injected staging rename failure");
     }
     return realRename(...args);
-  },
-  access: async (...args: Parameters<typeof realAccess>) => {
+  }) as typeof realRename);
+
+  spyOn(fsPromisesModule, "access").mockImplementation((async (
+    ...args: Parameters<typeof realAccess>
+  ) => {
     if (failAccess) {
       const err = new Error("injected access failure");
       (err as NodeJS.ErrnoException).code = "EACCES";
       throw err;
     }
     return realAccess(...args);
-  },
-  lstat: async (...args: Parameters<typeof realLstat>) => {
+  }) as typeof realAccess);
+
+  spyOn(fsPromisesModule, "lstat").mockImplementation((async (
+    ...args: Parameters<typeof realLstat>
+  ) => {
     lstatCallCount++;
     if (
       disguiseDestSymlinkPath !== null &&
@@ -118,7 +156,7 @@ mock.module("node:fs/promises", () => ({
     ) {
       // Follow the link so path validation sees a regular file while the
       // later metadata-only destination inspection still reports the symlink.
-      return realFsPromises.stat(args[0]);
+      return realStat(args[0]);
     }
     if (failLstat || (failLstatAfter >= 0 && lstatCallCount > failLstatAfter)) {
       const err = new Error("injected lstat failure: EACCES");
@@ -126,27 +164,13 @@ mock.module("node:fs/promises", () => ({
       throw err;
     }
     return realLstat(...args);
-  },
-}));
-
-import {
-  installSettings,
-  SettingsInstallError,
-  SettingsInstallValidationError,
-} from "../src/tools/settingsInstaller.js";
-import { withMutatedEnv } from "./helpers/envFixtures.js";
-import { canEnforcePermissions } from "./helpers/permissions.js";
-import {
-  cleanupTempDirs,
-  createSymlinkAncestorTarget,
-  createTempDir,
-  dirExists,
-  fileExists,
-} from "./helpers/skillsTestUtils.js";
+  }) as typeof realLstat);
+}
 
 let tempDirs: string[] = [];
 
 beforeEach(async () => {
+  installFsSpies();
   tempDirs = [];
   readFileSyncCalls.length = 0;
   writeFileCalls.length = 0;
@@ -154,6 +178,7 @@ beforeEach(async () => {
 });
 
 afterEach(async () => {
+  mock.restore();
   failWriteFile = false;
   failRename = false;
   failReadFileSync = false;
@@ -1161,7 +1186,7 @@ describe("installSettings - mkdir failure", () => {
     const packageRoot = await createSettingsPackageRoot(tempDirs);
     const targetDir = await createTempDir(tempDirs);
     // Remove the temp dir so installSettings creates it (triggers mkdir)
-    await realRm(targetDir, { recursive: true, force: true });
+    await rm(targetDir, { recursive: true, force: true });
 
     failMkdir = true;
     try {

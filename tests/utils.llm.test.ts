@@ -1,4 +1,14 @@
-import { afterEach, beforeEach, describe, expect, mock, test } from "bun:test";
+import {
+  afterEach,
+  beforeEach,
+  describe,
+  expect,
+  mock,
+  spyOn,
+  test,
+} from "bun:test";
+import * as genaiModule from "@google/genai";
+import * as openaiModule from "openai";
 import { resetConstitution } from "../src/tools/constitution";
 import { mapAnthropicThinkingBudget } from "../src/utils/anthropic";
 import {
@@ -63,8 +73,6 @@ class MockOpenAI {
   };
 }
 
-mock.module("openai", () => ({ OpenAI: MockOpenAI }));
-
 interface GeminiSdkCall {
   model: string;
   contents: unknown;
@@ -80,39 +88,61 @@ let geminiResponses: Array<string | Record<string, unknown> | undefined> = [];
 let geminiErrorMessages: Array<string | undefined> = [];
 let geminiApiKeys: string[] = [];
 
-mock.module("@google/genai", () => ({
-  GoogleGenAI: class {
-    constructor(opts: { apiKey: string }) {
-      geminiApiKeys.push(opts.apiKey);
-    }
+class MockGoogleGenAI {
+  constructor(opts: { apiKey: string }) {
+    geminiApiKeys.push(opts.apiKey);
+  }
 
-    models = {
-      generateContent: async (input: {
-        model: string;
-        contents: unknown;
-        config?: {
-          systemInstruction?: unknown;
-          temperature?: number;
-          thinkingConfig?: { thinkingLevel?: string };
-        };
-      }) => {
-        geminiSdkCalls.push({
-          model: input.model,
-          contents: input.contents,
-          ...(input.config !== undefined && { config: input.config }),
-        });
-        const customError = geminiErrorMessages[geminiSdkCalls.length - 1];
-        if (customError !== undefined) throw new Error(customError);
-        const next = geminiResponses.shift();
-        // Raw object responses let tests exercise the no-text fallback
-        // branch; strings and empty queues keep the legacy `{ text }` shape.
-        return typeof next === "object" && next !== null
-          ? next
-          : { text: next ?? "" };
-      },
-    };
-  },
-}));
+  models = {
+    generateContent: async (input: {
+      model: string;
+      contents: unknown;
+      config?: {
+        systemInstruction?: unknown;
+        temperature?: number;
+        thinkingConfig?: { thinkingLevel?: string };
+      };
+    }) => {
+      geminiSdkCalls.push({
+        model: input.model,
+        contents: input.contents,
+        ...(input.config !== undefined && { config: input.config }),
+      });
+      const customError = geminiErrorMessages[geminiSdkCalls.length - 1];
+      if (customError !== undefined) throw new Error(customError);
+      const next = geminiResponses.shift();
+      // Raw object responses let tests exercise the no-text fallback
+      // branch; strings and empty queues keep the legacy `{ text }` shape.
+      return typeof next === "object" && next !== null
+        ? next
+        : { text: next ?? "" };
+    },
+  };
+}
+
+/**
+ * Install restorable spies over the provider SDK constructors. `provider.ts`
+ * loads each SDK with a dynamic import, which resolves the spied namespace
+ * binding; unlike a mock.module override, `mock.restore()` removes them, so
+ * they never outlive this file. A spied constructor runs its implementation
+ * as a plain call, so each namespace is viewed as a factory record.
+ */
+function installSdkSpies(): void {
+  spyOn(
+    openaiModule as unknown as Record<
+      "OpenAI",
+      (options: MockOpenAiOptions) => MockOpenAI
+    >,
+    "OpenAI",
+  ).mockImplementation((options) => new MockOpenAI(options));
+  spyOn(
+    genaiModule as unknown as Record<
+      "GoogleGenAI",
+      (opts: { apiKey: string }) => MockGoogleGenAI
+    >,
+    "GoogleGenAI",
+  ).mockImplementation((opts) => new MockGoogleGenAI(opts));
+}
 
 interface FetchCall {
   url: string;
@@ -181,6 +211,7 @@ beforeEach(async () => {
   globalThis.fetch = originalFetch;
   fetchCalls.length = 0;
   openAiRequests.length = 0;
+  installSdkSpies();
   openAiResponseText = "mock provider response";
   openAiThrowValue = undefined;
   geminiSdkCalls = [];
@@ -198,6 +229,7 @@ afterEach(async () => {
   }
   globalThis.fetch = originalFetch;
 });
+  mock.restore();
 
 describe("settings-backed provider and model resolution", () => {
   test("settings provider and provider default model drive calls", async () => {
