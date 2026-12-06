@@ -103,6 +103,13 @@ describe("buildSchema", () => {
     expect(schema.config.model).toContain("Provider 'missing' not found");
   });
 
+  test("returns caller-owned command definitions on every call", () => {
+    const first = buildSchema();
+    first.commands.check.when = "mutated";
+
+    expect(buildSchema().commands.check.when).not.toBe("mutated");
+  });
+
   test("schema contains all expected command definitions", async () => {
     await writeSettings(validSettings());
 

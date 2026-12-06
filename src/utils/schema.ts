@@ -280,7 +280,9 @@ const COMMANDS = {
  * Build the compact agent-facing schema for commands, outputs, and exits.
  *
  * The schema reports the settings-resolved provider and model so agents can
- * inspect runtime configuration without invoking an LLM request.
+ * inspect runtime configuration without invoking an LLM request. Each call
+ * returns caller-owned command definitions, so mutating one result never
+ * corrupts later calls.
  */
 export function buildSchema() {
   return {
@@ -288,6 +290,6 @@ export function buildSchema() {
     data: "~/.vibe-cli/",
     errors: 'stderr {"error":"msg"} exit 1',
     config: resolveSchemaConfig(),
-    commands: COMMANDS,
+    commands: structuredClone(COMMANDS),
   };
 }
