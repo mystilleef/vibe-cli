@@ -35,4 +35,20 @@ describe("createTempHome", () => {
       process.env["HOME"] = savedHome;
     }
   });
+
+  test("a repeated cleanup leaves the current HOME untouched", async () => {
+    home = await createTempHome();
+    await home.cleanup();
+    const restored = process.env["HOME"];
+    process.env["HOME"] = "/changed-after-cleanup";
+
+    try {
+      await home.cleanup();
+      expect(process.env["HOME"] as string | undefined).toBe(
+        "/changed-after-cleanup",
+      );
+    } finally {
+      process.env["HOME"] = restored;
+    }
+  });
 });

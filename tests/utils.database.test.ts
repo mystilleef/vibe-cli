@@ -18,7 +18,11 @@ import {
   withDatabase,
 } from "../src/utils/database";
 import { withMutatedEnv } from "./helpers/envFixtures";
-import { createTempHome, type TempHomeContext } from "./helpers/tempHome";
+import {
+  cleanupTempHomes,
+  createTempHome,
+  type TempHomeContext,
+} from "./helpers/tempHome";
 
 const homes: TempHomeContext[] = [];
 const roots: string[] = [];
@@ -32,7 +36,7 @@ const EXPECTED_MIGRATION_IDS = [
 
 afterEach(async () => {
   for (const handle of handles.splice(0)) handle.close();
-  await Promise.all(homes.splice(0).map((home) => home.cleanup()));
+  await cleanupTempHomes(homes);
   await Promise.all(
     roots.splice(0).map((root) => rm(root, { recursive: true, force: true })),
   );

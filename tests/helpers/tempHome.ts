@@ -63,9 +63,25 @@ export function createTempHarness(): TempHarness {
           .splice(0)
           .map((dir) => rm(dir, { recursive: true, force: true })),
       );
-      await Promise.all(homes.splice(0).map((home) => home.cleanup()));
+      await cleanupTempHomes(homes);
     },
   };
+}
+
+/**
+ * Clean up and drain `homes`, newest first: each cleanup restores the HOME
+ * its home replaced, so only a reverse unwind ends on the HOME that preceded
+ * the oldest. Creation order would leave HOME naming a deleted temp home.
+ */
+export async function cleanupTempHomes(
+  homes: TempHomeContext[],
+): Promise<void> {
+  await Promise.all(
+    homes
+      .splice(0)
+      .reverse()
+      .map((home) => home.cleanup()),
+  );
 }
 
 /** Run `fn` against a fresh temp HOME, restoring the prior HOME afterwards. */
@@ -86,11 +102,16 @@ export async function createTempHome(): Promise<TempHomeContext> {
   const dataRoot = join(home, ".vibe-cli");
 
   process.env["HOME"] = home;
+  let cleaned = false;
 
   return {
     home,
     dataRoot,
+    // Idempotent: a repeated call must not re-restore a HOME that later
+    // code has since changed.
     async cleanup() {
+      if (cleaned) return;
+      cleaned = true;
       if (previousHome === undefined) {
         delete process.env["HOME"];
       } else {
