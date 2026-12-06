@@ -1,10 +1,11 @@
 ---
+
 name: vibe-learn
 description: >-
-  Records observed mistakes, successes, and user preferences with `vibe
+Records observed mistakes, successes, and user preferences with `vibe
   learn` after task outcomes. Use after errors, user corrections,
-  explicit praise, reusable wins, or preference discoveries persisting
-  across sessions.
+explicit praise, reusable wins, or preference discoveries persisting
+across sessions.
 user-invocable: true
 argument-hint: "<observed outcome>"
 ---

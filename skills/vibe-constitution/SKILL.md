@@ -1,11 +1,12 @@
 ---
+
 name: vibe-constitution
 description: >-
-  Manages persistent vibe constitution rules for constraints, safety
-  requirements, and preferences surviving across vibe checks. Use when a
-  user states a standing rule, a task carries persistent risk
-  boundaries, a session resumes with stale rules, or existing rules
-  conflict with new directives.
+Manages persistent vibe constitution rules for constraints, safety
+requirements, and preferences surviving across vibe checks. Use when a
+user states a standing rule, a task carries persistent risk
+boundaries, a session resumes with stale rules, or existing rules
+conflict with new directives.
 user-invocable: true
 argument-hint: "<rule intent, constraint, or reset reason>"
 ---

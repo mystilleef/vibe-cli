@@ -1,10 +1,11 @@
 ---
+
 name: vibe-check
 description: >-
-  Gets a second opinion on complex ideas, plans, and solutions from the
-  vibe CLI mentor before execution. Use before risky, ambiguous,
-  irreversible, or multi-step work to surface blind spots and refine the
-  plan. Advises only—never halts a run.
+Gets a second opinion on complex ideas, plans, and solutions from the
+vibe CLI mentor before execution. Use before risky, ambiguous,
+irreversible, or multi-step work to surface blind spots and refine the
+plan. Advises only—never halts a run.
 user-invocable: true
 argument-hint: "<goal and proposed plan>"
 ---
