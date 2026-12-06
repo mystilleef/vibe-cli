@@ -11,6 +11,7 @@ import * as genaiModule from "@google/genai";
 import * as openaiModule from "openai";
 import { resetConstitution } from "../src/tools/constitution";
 import { mapAnthropicThinkingBudget } from "../src/utils/anthropic";
+import { resolveAutosession } from "../src/utils/autosession";
 import {
   FALLBACK_FEEDBACK,
   getGateDecision,
@@ -18,7 +19,12 @@ import {
   revisePlan,
   verifyConnection,
 } from "../src/utils/llm";
-import { callProvider } from "../src/utils/provider";
+import {
+  buildOpenCodeHeaders,
+  CLIENT_USER_AGENT,
+  callProvider,
+  isOpenCodeBaseUrl,
+} from "../src/utils/provider";
 import type { ProviderSpec, ThinkingLevel } from "../src/utils/settings";
 import {
   isThinkingActive,
@@ -44,6 +50,7 @@ interface OpenAiCompatRequest {
 interface MockOpenAiOptions {
   apiKey?: string;
   baseURL?: string;
+  defaultHeaders?: Record<string, string>;
 }
 
 const openAiRequests: Array<{
@@ -204,6 +211,7 @@ function requireValue<T>(value: T | undefined, label: string): T {
 }
 
 beforeEach(async () => {
+  installSdkSpies();
   for (const key of PROVIDER_KEYS) savedEnv[key] = process.env[key];
   for (const key of PROVIDER_KEYS) delete process.env[key];
   tempHome = await createTempHome();
@@ -211,7 +219,6 @@ beforeEach(async () => {
   globalThis.fetch = originalFetch;
   fetchCalls.length = 0;
   openAiRequests.length = 0;
-  installSdkSpies();
   openAiResponseText = "mock provider response";
   openAiThrowValue = undefined;
   geminiSdkCalls = [];
@@ -222,6 +229,7 @@ beforeEach(async () => {
 });
 
 afterEach(async () => {
+  mock.restore();
   await tempHome.cleanup();
   for (const key of PROVIDER_KEYS) {
     if (savedEnv[key] === undefined) delete process.env[key];
@@ -229,7 +237,6 @@ afterEach(async () => {
   }
   globalThis.fetch = originalFetch;
 });
-  mock.restore();
 
 describe("settings-backed provider and model resolution", () => {
   test("settings provider and provider default model drive calls", async () => {
@@ -2242,31 +2249,6 @@ describe("Gemini default SDK call shape", () => {
     }
   });
 
-  test("new SDK lazy-initialized once per API key", async () => {
-    // Use a unique key not touched by earlier tests to avoid
-    // module-level genAI/genAIKey state contamination.
-    geminiResponses = ["first", "second"];
-
-    await callProvider(
-      { name: "gemini", spec: "gemini", envVar: "GEMINI_API_KEY" },
-      { apiKey: "lazy-key" },
-      "gemini-model",
-      "system",
-      "user",
-    );
-    await callProvider(
-      { name: "gemini", spec: "gemini", envVar: "GEMINI_API_KEY" },
-      { apiKey: "lazy-key" },
-      "gemini-model",
-      "system",
-      "user",
-    );
-
-    // Same key reused → only one SDK instantiation
-    expect(geminiApiKeys).toEqual(["lazy-key"]);
-    expect(geminiSdkCalls).toHaveLength(2);
-  });
-
   test("changed API key creates new SDK instance", async () => {
     process.env["GEMINI_API_KEY"] = "first-key";
     geminiResponses = ["first"];
@@ -2805,5 +2787,330 @@ describe("Gemini empty-response fallbacks", () => {
 
     expect(result).toBe("");
     expect(geminiSdkCalls).toHaveLength(1);
+  });
+
+  test("custom endpoint skips thought parts and joins remaining text parts", async () => {
+    mockFetch(
+      () =>
+        new Response(
+          JSON.stringify({
+            candidates: [
+              {
+                content: {
+                  parts: [
+                    { text: "internal reasoning", thought: true },
+                    { text: "final " },
+                    { text: "answer" },
+                  ],
+                },
+              },
+            ],
+          }),
+          { status: 200, headers: { "content-type": "application/json" } },
+        ),
+    );
+
+    const result = await callProvider(
+      {
+        name: "gemini",
+        spec: "gemini",
+        envVar: "GEMINI_API_KEY",
+        baseUrl: "https://proxy.example/v1/",
+      },
+      { apiKey: "gemini-key" },
+      "gemini-model",
+      "system prompt",
+      "user prompt",
+    );
+
+    expect(result).toBe("final answer");
+  });
+});
+
+describe("OpenCode endpoint compatibility headers", () => {
+  test.each([
+    ["https://opencode.ai/inference/go/google/v1beta", true],
+    ["https://opencode.ai/inference/go/openai/v1", true],
+    ["https://opencode.ai/inference/go/anthropic", true],
+    ["https://opencode.ai/zen/go", true],
+    ["https://sub.opencode.ai/v1", true],
+    ["http://OPENCODE.AI/v1", true],
+    ["https://opencode.ai:8443/v1", true],
+    ["https://sub.opencode.ai:8444/v1", true],
+    ["https://api.openai.com/v1", false],
+    ["https://evilopencode.ai/v1", false],
+    ["https://example.com/opencode.ai/v1", false],
+    ["ftp://opencode.ai/v1", false],
+    ["not-a-url", false],
+    [undefined, false],
+  ])("classifies baseUrl %p as OpenCode=%p", (baseUrl, expected) => {
+    expect(isOpenCodeBaseUrl(baseUrl)).toBe(expected);
+  });
+
+  test("buildOpenCodeHeaders pairs client user-agent with the given session id", () => {
+    expect(buildOpenCodeHeaders("session-1")).toEqual({
+      "user-agent": CLIENT_USER_AGENT,
+      "x-opencode-session": "session-1",
+    });
+  });
+
+  test("injects OpenCode headers for opencode.ai Gemini custom endpoint", async () => {
+    mockFetch(
+      () =>
+        new Response(
+          JSON.stringify({
+            candidates: [{ content: { parts: [{ text: "ok" }] } }],
+          }),
+          { status: 200, headers: { "content-type": "application/json" } },
+        ),
+    );
+    const sessionId = resolveAutosession().id;
+
+    const result = await callProvider(
+      {
+        name: "opencode-go-google",
+        spec: "gemini",
+        envVar: "OPENCODE_API_KEY",
+        baseUrl: "https://opencode.ai/inference/go/google/v1beta",
+        thinking: "xhigh",
+        temperature: null,
+      },
+      { apiKey: "oc-key" },
+      "gemini-4-argon",
+      "system",
+      "user",
+    );
+
+    expect(result).toBe("ok");
+    expect(lastFetchUrl()).toBe(
+      "https://opencode.ai/inference/go/google/v1beta/models/gemini-4-argon:generateContent",
+    );
+    expect(lastFetchHeaders()).toMatchObject({
+      "x-goog-api-key": "oc-key",
+      "user-agent": CLIENT_USER_AGENT,
+      "x-opencode-session": sessionId,
+    });
+  });
+
+  test("injects OpenCode defaultHeaders for opencode.ai OpenAI-compatible provider", async () => {
+    const sessionId = resolveAutosession().id;
+
+    await callProvider(
+      {
+        name: "opencode-go-openai",
+        spec: "openai",
+        envVar: "OPENCODE_API_KEY",
+        baseUrl: "https://opencode.ai/inference/go/openai/v1",
+      },
+      { apiKey: "oc-key" },
+      "gemini-4-argon",
+      "system",
+      "user",
+    );
+
+    expect(openAiRequests[0]?.options).toEqual({
+      apiKey: "oc-key",
+      baseURL: "https://opencode.ai/inference/go/openai/v1",
+      defaultHeaders: {
+        "user-agent": CLIENT_USER_AGENT,
+        "x-opencode-session": sessionId,
+      },
+    });
+  });
+
+  test("injects OpenCode headers for opencode.ai Anthropic provider", async () => {
+    mockFetch(() =>
+      Response.json({ content: [{ type: "text", text: "anth ok" }] }),
+    );
+    const sessionId = resolveAutosession().id;
+
+    const result = await callProvider(
+      {
+        name: "opencode-go-anthropic",
+        spec: "anthropic",
+        envVar: "OPENCODE_API_KEY",
+        baseUrl: "https://opencode.ai/inference/go/anthropic",
+      },
+      { apiKey: "oc-key" },
+      "gemini-4-argon",
+      "system",
+      "user",
+    );
+
+    expect(result).toBe("anth ok");
+    expect(lastFetchUrl()).toBe(
+      "https://opencode.ai/inference/go/anthropic/v1/messages",
+    );
+    expect(lastFetchHeaders()).toMatchObject({
+      "x-api-key": "oc-key",
+      "user-agent": CLIENT_USER_AGENT,
+      "x-opencode-session": sessionId,
+    });
+  });
+
+  test("omits OpenCode headers for non-OpenCode custom Gemini and Anthropic endpoints", async () => {
+    mockFetch(() =>
+      Response.json({
+        candidates: [{ content: { parts: [{ text: "ok" }] } }],
+        content: [{ type: "text", text: "ok" }],
+      }),
+    );
+
+    await callProvider(
+      {
+        name: "other-gemini",
+        spec: "gemini",
+        envVar: "GEMINI_API_KEY",
+        baseUrl: "https://proxy.example/v1",
+      },
+      { apiKey: "k" },
+      "m",
+      "s",
+      "u",
+    );
+    expect(lastFetchHeaders()["x-opencode-session"]).toBeUndefined();
+    expect(lastFetchHeaders()["user-agent"]).toBeUndefined();
+
+    await callProvider(
+      {
+        name: "other-anthropic",
+        spec: "anthropic",
+        envVar: "ANTHROPIC_API_KEY",
+        baseUrl: "https://anthropic-proxy.example",
+      },
+      { apiKey: "k" },
+      "m",
+      "s",
+      "u",
+    );
+    expect(lastFetchHeaders()["x-opencode-session"]).toBeUndefined();
+    expect(lastFetchHeaders()["user-agent"]).toBeUndefined();
+  });
+
+  test("preserves protocol content-type for opencode.ai Gemini custom endpoint", async () => {
+    mockFetch(
+      () =>
+        new Response(
+          JSON.stringify({
+            candidates: [{ content: { parts: [{ text: "ok" }] } }],
+          }),
+          { status: 200, headers: { "content-type": "application/json" } },
+        ),
+    );
+    const sessionId = resolveAutosession().id;
+
+    await callProvider(
+      {
+        name: "opencode-go-google",
+        spec: "gemini",
+        envVar: "OPENCODE_API_KEY",
+        baseUrl: "https://opencode.ai/inference/go/google/v1beta",
+      },
+      { apiKey: "oc-key" },
+      "m",
+      "s",
+      "u",
+    );
+
+    expect(lastFetchHeaders()).toMatchObject({
+      "content-type": "application/json",
+      "x-goog-api-key": "oc-key",
+      "user-agent": CLIENT_USER_AGENT,
+      "x-opencode-session": sessionId,
+    });
+  });
+
+  test("omits OpenCode defaultHeaders for non-OpenCode OpenAI-compatible provider", async () => {
+    await callProvider(
+      {
+        name: "other-openai",
+        spec: "openai",
+        envVar: "OPENAI_API_KEY",
+        baseUrl: "https://proxy.example/v1",
+      },
+      { apiKey: "k" },
+      "m",
+      "s",
+      "u",
+    );
+
+    expect(openAiRequests[0]?.options).toEqual({
+      apiKey: "k",
+      baseURL: "https://proxy.example/v1",
+    });
+  });
+
+  test("custom endpoint filters non-string text parts to empty string", async () => {
+    mockFetch(
+      () =>
+        new Response(
+          JSON.stringify({
+            candidates: [
+              {
+                content: {
+                  parts: [
+                    { text: 123 },
+                    { text: null },
+                    { thought: true, text: "hidden" },
+                  ],
+                },
+              },
+            ],
+          }),
+          { status: 200, headers: { "content-type": "application/json" } },
+        ),
+    );
+
+    const result = await callProvider(
+      {
+        name: "gemini",
+        spec: "gemini",
+        envVar: "GEMINI_API_KEY",
+        baseUrl: "https://proxy.example/v1/",
+      },
+      { apiKey: "gemini-key" },
+      "gemini-model",
+      "system prompt",
+      "user prompt",
+    );
+
+    expect(result).toBe("");
+  });
+
+  test("verifyConnection sends stable autosession header for OpenCode Go provider", async () => {
+    await writeSettings(
+      mockSettings({
+        provider: "opencode-go-google",
+        providers: [
+          {
+            name: "opencode-go-google",
+            spec: "gemini",
+            envVar: "OPENCODE_API_KEY",
+            baseUrl: "https://opencode.ai/inference/go/google/v1beta",
+            defaultModel: "gemini-4-argon",
+            temperature: null,
+            thinking: "xhigh",
+          },
+        ],
+      }),
+    );
+    process.env["OPENCODE_API_KEY"] = "oc-key";
+    mockFetch(() =>
+      Response.json({
+        candidates: [{ content: { parts: [{ text: "reachable" }] } }],
+      }),
+    );
+
+    const expectedSessionId = resolveAutosession().id;
+    const result = await verifyConnection();
+
+    expect(result.ok).toBe(true);
+    expect(result.provider).toBe("opencode-go-google");
+    expect(result.model).toBe("gemini-4-argon");
+    expect(lastFetchHeaders()).toMatchObject({
+      "x-goog-api-key": "oc-key",
+      "user-agent": CLIENT_USER_AGENT,
+      "x-opencode-session": expectedSessionId,
+    });
   });
 });

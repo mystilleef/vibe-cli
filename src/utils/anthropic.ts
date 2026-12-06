@@ -40,6 +40,8 @@ export interface AnthropicHeaderInput {
   version: string;
   /** Optional beta feature flags; emitted as comma-joined `anthropic-beta`. */
   betas?: string[];
+  /** Optional provider-specific headers (e.g. OpenCode session/user-agent); protocol headers take precedence. */
+  extraHeaders?: Record<string, string>;
 }
 
 /** Options for calling the Anthropic Messages API. */
@@ -55,6 +57,8 @@ export interface AnthropicCallOptions {
   version?: string;
   /** Unified reasoning depth; active levels add `thinking` block, beta header, and enforce token/temperature rules. */
   thinking?: ThinkingLevel;
+  /** Optional provider-specific headers forwarded on the HTTP request. */
+  extraHeaders?: Record<string, string>;
 }
 
 /**
@@ -103,8 +107,10 @@ export function buildAnthropicHeaders({
   authToken,
   version,
   betas,
+  extraHeaders,
 }: AnthropicHeaderInput): Record<string, string> {
   const headers: Record<string, string> = {
+    ...extraHeaders,
     "content-type": "application/json",
     "anthropic-version": version,
   };
@@ -212,6 +218,7 @@ export async function callAnthropic({
   authToken,
   version,
   thinking,
+  extraHeaders,
 }: AnthropicCallOptions): Promise<string> {
   const config = resolveAnthropicConfig({
     ...(baseUrl !== undefined && { baseUrl }),
@@ -229,6 +236,7 @@ export async function callAnthropic({
   const headers = buildAnthropicHeaders({
     ...config,
     ...(betas !== undefined && { betas }),
+    ...(extraHeaders !== undefined && { extraHeaders }),
   });
 
   const effectiveTemperature = thinkingActive ? 1.0 : temperature;

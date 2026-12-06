@@ -978,4 +978,43 @@ describe("buildAnthropicHeaders", () => {
     });
     expect(h["anthropic-beta"]).toBeUndefined();
   });
+
+  test("forwards extraHeaders while preserving protocol and auth precedence", () => {
+    const h = buildAnthropicHeaders({
+      apiKey: "real-key",
+      version: "2023-06-01",
+      extraHeaders: {
+        "user-agent": "vibe-cli/test",
+        "x-opencode-session": "sess-123",
+        "content-type": "text/plain",
+        "anthropic-version": "1999-01-01",
+        "x-api-key": "spoofed-key",
+      },
+    });
+    expect(h["user-agent"]).toBe("vibe-cli/test");
+    expect(h["x-opencode-session"]).toBe("sess-123");
+    expect(h["content-type"]).toBe("application/json");
+    expect(h["anthropic-version"]).toBe("2023-06-01");
+    expect(h["x-api-key"]).toBe("real-key");
+  });
+
+  test("callAnthropic forwards extraHeaders on the HTTP request", async () => {
+    mockFetch(Response.json({ content: [{ type: "text", text: "ok" }] }));
+
+    await callAnthropic({
+      model: "claude-test",
+      compiledPrompt: "prompt",
+      apiKey: "key",
+      extraHeaders: {
+        "user-agent": "vibe-cli/test",
+        "x-opencode-session": "sess-456",
+      },
+    });
+
+    expect(fetchCalls[0]?.init.headers).toMatchObject({
+      "user-agent": "vibe-cli/test",
+      "x-opencode-session": "sess-456",
+      "x-api-key": "key",
+    });
+  });
 });

@@ -158,6 +158,7 @@ describe("loadProviderSettings", () => {
       "huggingface",
       "opencode-go-anthropic",
       "opencode-go-openai",
+      "opencode-go-google",
       "opencode-zen-anthropic",
       "opencode-zen-openai",
       "opencode-zen-google",

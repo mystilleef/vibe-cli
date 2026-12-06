@@ -58,15 +58,24 @@
       "name": "opencode-go-anthropic",
       "spec": "anthropic",
       "envVar": "OPENCODE_API_KEY",
-      "baseUrl": "https://opencode.ai/zen/go",
+      "baseUrl": "https://opencode.ai/inference/go/anthropic",
       "defaultModel": "qwen3.7-max"
     },
     {
       "name": "opencode-go-openai",
       "spec": "openai",
       "envVar": "OPENCODE_API_KEY",
-      "baseUrl": "https://opencode.ai/zen/go/v1",
+      "baseUrl": "https://opencode.ai/inference/go/openai/v1",
       "defaultModel": "kimi-k2.6"
+    },
+    {
+      "name": "opencode-go-google",
+      "spec": "gemini",
+      "envVar": "OPENCODE_API_KEY",
+      "baseUrl": "https://opencode.ai/inference/go/google/v1beta",
+      "defaultModel": "gemini-4-argon",
+      "temperature": null,
+      "thinking": "high"
     },
     {
       "name": "opencode-zen-anthropic",
