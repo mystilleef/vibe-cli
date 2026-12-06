@@ -176,25 +176,18 @@ describe("resolveAutosession — TTL edge cases", () => {
   test("session far past TTL creates new session with fresh timestamps", async () => {
     await useTempHome();
     const cwd = await createCwd("ttl-far");
+    // A pinned clock keeps the renewal timestamp distinct: two real reads can
+    // land in the same millisecond.
+    const createdAt = new Date("2026-01-01T00:00:00.000Z");
+    setSystemTime(createdAt);
     const session = resolveAutosession(cwd);
 
-    const farPast = new Date(
-      Date.now() - AUTOSESSION_TTL_MS * 10,
-    ).toISOString();
-    const db = openVibeDatabase();
-    try {
-      db.db
-        .prepare("UPDATE sessions SET last_accessed_at = ? WHERE cwd_key = ?")
-        .run(farPast, getCwdKey(cwd));
-    } finally {
-      db.close();
-    }
-
+    const renewedAt = new Date(createdAt.getTime() + AUTOSESSION_TTL_MS * 10);
+    setSystemTime(renewedAt);
     const renewed = resolveAutosession(cwd);
+
     expect(renewed.id).not.toBe(session.id);
-    expect(Date.parse(renewed.createdAt)).toBeGreaterThan(
-      Date.parse(session.createdAt),
-    );
+    expect(renewed.createdAt).toBe(renewedAt.toISOString());
     expect(renewed.lastAccessedAt).toBe(renewed.createdAt);
   });
 });
