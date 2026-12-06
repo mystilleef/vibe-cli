@@ -61,6 +61,11 @@ let singletonHandle: VibeDatabase | null = null;
  * Returns a process-lifetime database singleton for normal operations.
  * Callers needing independent lifecycle control (e.g., prune backups)
  * should use openVibeDatabase() directly.
+ *
+ * The singleton owns a dedicated connection, never one from the shared
+ * cache: a cached handle belongs to an openVibeDatabase() caller, whose
+ * close() would otherwise close the singleton too. Closing the singleton
+ * makes the next call open a fresh one.
  */
 export function getVibeDatabase(): VibeDatabase {
   const currentPath = getDatabasePath();
@@ -72,12 +77,24 @@ export function getVibeDatabase(): VibeDatabase {
         // ignore close errors on orphaned path
       }
     }
-    singletonHandle = openVibeDatabase();
-    // Detach from the shared cache so openVibeDatabase() callers get
-    // independent handles without sharing the singleton's connection.
-    cachedHandles.delete(singletonHandle.path);
+    singletonHandle = connectDatabase(
+      prepareDatabasePath({}),
+      {},
+      false,
+      releaseSingleton,
+    ).database;
   }
   return singletonHandle;
+}
+
+function releaseSingleton(handle: VibeDatabase): void {
+  if (singletonHandle === handle) singletonHandle = null;
+}
+
+function releaseCachedHandle(handle: VibeDatabase): void {
+  if (cachedHandles.get(handle.path) === handle) {
+    cachedHandles.delete(handle.path);
+  }
 }
 
 const MIGRATIONS = [
@@ -262,10 +279,8 @@ function applyPendingMigrations(db: Database, appliedAt: string): string[] {
   return pending;
 }
 
-function openDatabase(
-  options: VibeDatabaseOptions,
-  captureReport = false,
-): VibeDatabaseMigrationResult {
+/** Resolve the database path and create its parent directory. */
+function prepareDatabasePath(options: VibeDatabaseOptions): string {
   const databasePath = options.path ?? getDatabasePath();
   if (databasePath !== ":memory:") {
     if (options.path === undefined) {
@@ -274,6 +289,14 @@ function openDatabase(
       fs.mkdirSync(path.dirname(databasePath), { recursive: true });
     }
   }
+  return databasePath;
+}
+
+function openDatabase(
+  options: VibeDatabaseOptions,
+  captureReport = false,
+): VibeDatabaseMigrationResult {
+  const databasePath = prepareDatabasePath(options);
 
   const cached = cachedHandles.get(databasePath);
   if (cached && databasePath !== ":memory:") {
@@ -283,13 +306,27 @@ function openDatabase(
     };
   }
 
-  return connectDatabase(databasePath, options, captureReport);
+  const opened = connectDatabase(
+    databasePath,
+    options,
+    captureReport,
+    releaseCachedHandle,
+  );
+  if (databasePath !== ":memory:") {
+    cachedHandles.set(databasePath, opened.database);
+  }
+  return opened;
 }
 
+/**
+ * Open and bootstrap a new connection; `onClose` runs after the handle's
+ * close() so its owner can drop any reference to it.
+ */
 function connectDatabase(
   databasePath: string,
   options: VibeDatabaseOptions,
   captureReport: boolean,
+  onClose: (handle: VibeDatabase) => void,
 ): VibeDatabaseMigrationResult {
   const db = new Database(databasePath, { create: true });
   try {
@@ -306,10 +343,9 @@ function connectDatabase(
       path: databasePath,
       close: () => {
         db.close();
-        cachedHandles.delete(databasePath);
+        onClose(handle);
       },
     };
-    if (databasePath !== ":memory:") cachedHandles.set(databasePath, handle);
     return {
       database: handle,
       report: createMigrationReport(db, captureReport ? pending : [], ranAt),

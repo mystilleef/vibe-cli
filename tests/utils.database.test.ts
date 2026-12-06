@@ -275,6 +275,49 @@ describe("getVibeDatabase", () => {
     expect(first).toBe(second);
   });
 
+  test("never adopts a handle owned by an openVibeDatabase caller", async () => {
+    await useTempHome();
+    const owned = openTracked();
+    const singleton = getVibeDatabase();
+
+    expect(singleton).not.toBe(owned);
+
+    closeTracked(owned);
+    expect(singleton.db.query("SELECT 1 AS one").get()).toEqual({ one: 1 });
+    expect(getVibeDatabase()).toBe(singleton);
+  });
+
+  test("closing the singleton makes the next call open a fresh one", async () => {
+    await useTempHome();
+    const closed = getVibeDatabase();
+    closed.close();
+
+    const reopened = getVibeDatabase();
+
+    expect(reopened).not.toBe(closed);
+    expect(reopened.db.query("SELECT 1 AS one").get()).toEqual({ one: 1 });
+  });
+
+  test("closing the singleton keeps another caller's cached handle shared", async () => {
+    await useTempHome();
+    const owned = openTracked();
+
+    getVibeDatabase().close();
+
+    expect(openVibeDatabase()).toBe(owned);
+  });
+
+  test("a repeated close of a stale handle keeps its successor cached", async () => {
+    await useTempHome();
+    const stale = openVibeDatabase();
+    stale.close();
+    const successor = openTracked();
+
+    stale.close();
+
+    expect(openVibeDatabase()).toBe(successor);
+  });
+
   test("path change closes old singleton and opens new at updated path", async () => {
     const home1 = await useTempHome();
     const first = getVibeDatabase();
