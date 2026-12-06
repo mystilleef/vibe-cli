@@ -874,7 +874,8 @@ describe("readAppliedMigrationIds", () => {
     }
   });
 
-  test("reports applied migration ids in schema order after bootstrap", () => {
+  test("reports applied migration ids in schema order after bootstrap", async () => {
+    await useTempHome();
     const handle = openTracked();
     expect(readAppliedMigrationIds(handle.db)).toEqual(EXPECTED_MIGRATION_IDS);
   });

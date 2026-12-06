@@ -1,5 +1,7 @@
 [test]
 root = "tests"
+# Guards the real home directory; see tests/helpers/homeGuard.ts.
+preload = ["./tests/setup.ts"]
 coverage = true
 coverageSkipTestFiles = true
 coverageReporter = ["text", "lcov"]

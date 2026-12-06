@@ -4601,6 +4601,7 @@ describe("CLI autosession surface", () => {
   });
 
   test("throw and termination cleanup leave no active capture state", async () => {
+    await useTempHome();
     // After a failing invocation, a subsequent call must still capture correctly.
     const failing = await runCliInProcess(["unknown-command"]);
     expect(failing.exitCode).toBe(1);
@@ -4613,6 +4614,7 @@ describe("CLI autosession surface", () => {
   });
 
   test("three concurrent invocations with mixed outcomes preserve complete isolation", async () => {
+    await useTempHome();
     // Three-way overlap: success, failure, and help — each must retain its own output.
     const [session, error, help] = await Promise.all([
       runCliInProcess(["session"]),
@@ -4677,6 +4679,7 @@ describe("CLI autosession surface", () => {
   });
 
   test("separate captures after help termination contain no earlier marker or exit state", async () => {
+    await useTempHome();
     // First capture: help command with a marker.
     const marker = "help-marker-unique-789";
     const helpResult = await runCliInProcess(["--help"], marker);
@@ -4695,6 +4698,7 @@ describe("CLI autosession surface", () => {
   });
 
   test("separate captures after parser-failure termination contain no earlier marker or exit state", async () => {
+    await useTempHome();
     // First capture: parser failure with a marker.
     const marker = "parser-fail-marker-unique-abc";
     const failResult = await runCliInProcess(["check"], marker); // missing required options
@@ -4713,6 +4717,7 @@ describe("CLI autosession surface", () => {
   });
 
   test("coordinated overlapping calls with distinct markers and divergent exits preserve isolation", async () => {
+    await useTempHome();
     // Three-way overlap with distinct markers and divergent exit outcomes.
     const markerSuccess = "success-marker-unique-def";
     const markerFailure = "failure-marker-unique-ghi";
@@ -4747,6 +4752,7 @@ describe("CLI autosession surface", () => {
   });
 
   test("post-await markers and stdout remain caller-local during overlap", async () => {
+    await useTempHome();
     // Three concurrent calls with coordination callbacks that yield before marker emission.
     // Proves AsyncLocalStorage context survives across await points.
     const markerSuccess = "post-await-success-marker-unique-111";
@@ -4782,6 +4788,7 @@ describe("CLI autosession surface", () => {
   });
 
   test("post-await divergent exits retain expected exit codes and streams without cross-talk", async () => {
+    await useTempHome();
     // Concurrent success, parser-failure, and help calls with deferred synchronization.
     const [success, failure, help] = await Promise.all([
       runCliInProcess(["session"], undefined, yieldOnce),
@@ -4811,6 +4818,7 @@ describe("CLI autosession surface", () => {
   });
 
   test("post-await later capture contains no prior marker, stale stderr, or exit code", async () => {
+    await useTempHome();
     // First capture: with coordination callback and marker.
     const marker = "post-await-prior-marker-unique-444";
 

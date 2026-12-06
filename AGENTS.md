@@ -19,6 +19,12 @@
 ## Gotchas
 
 - Never commit or track `proposals/`.
+- Tests run under a `HOME` guard (`tests/setup.ts` →
+  `tests/helpers/homeGuard.ts`). Create a temp home
+  (`createTempHome`, `createTempHarness` in `tests/helpers/tempHome.ts`)
+  before touching `~/.vibe-cli`. Clean several with `cleanupTempHomes`.
+- Spawn the CLI through `runChild` (`tests/helpers/childProcess.ts`).
+  `testHygiene.test.ts` rejects blocking calls such as `spawnSync`.
 
 ## Commands
 

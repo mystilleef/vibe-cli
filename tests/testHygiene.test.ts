@@ -1,5 +1,8 @@
 import { describe, expect, test } from "bun:test";
+import { statSync } from "node:fs";
 import { join } from "node:path";
+import { ensureDataDir } from "../src/utils/db-core.js";
+import { GUARD_HOME } from "./helpers/homeGuard.js";
 
 const testsDir = import.meta.dir;
 
@@ -23,5 +26,11 @@ describe("test suite hygiene", () => {
     }
 
     expect(offenders).toEqual([]);
+  });
+
+  test("ambient HOME is the guard home, which blocks the data root", () => {
+    expect(process.env["HOME"]).toBe(GUARD_HOME);
+    expect(statSync(join(GUARD_HOME, ".vibe-cli")).isFile()).toBe(true);
+    expect(() => ensureDataDir()).toThrow();
   });
 });
