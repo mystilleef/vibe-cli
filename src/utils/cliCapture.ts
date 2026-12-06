@@ -1,8 +1,10 @@
 /**
- * In-process CLI capture runtime. Dispatch handlers route
- * stdout/stderr/console.error/process.exit into an invocation-local
- * capture context while a captured run is active, and fall back to the
- * baseline handlers bound at module load otherwise.
+ * In-process CLI capture runtime. While any captured run is active, dispatch
+ * handlers replace stdout/stderr/console.error/process.exit: calls inside a
+ * capture context route into it, and all others fall back to the baseline
+ * handlers the dispatch layer replaced. Once the last active run settles,
+ * the baseline handlers return, so a captured run leaves no process-global
+ * side effect behind.
  */
 
 import { AsyncLocalStorage } from "node:async_hooks";
@@ -30,11 +32,36 @@ export interface InvocationCapture {
   appendStderr(data: string): void;
 }
 
-// Baseline handlers — captured once at module load, never replaced per-call.
-const baselineStdoutWrite = process.stdout.write.bind(process.stdout);
-const baselineStderrWrite = process.stderr.write.bind(process.stderr);
-const baselineConsoleError = console.error.bind(console);
-const baselineExit = process.exit.bind(process);
+/** Process handlers the dispatch layer replaces and falls back to. */
+interface ProcessHandlers {
+  readonly stdoutWrite: typeof process.stdout.write;
+  readonly stderrWrite: typeof process.stderr.write;
+  readonly consoleError: typeof console.error;
+  readonly exit: typeof process.exit;
+}
+
+function readProcessHandlers(): ProcessHandlers {
+  return {
+    stdoutWrite: process.stdout.write,
+    stderrWrite: process.stderr.write,
+    consoleError: console.error,
+    exit: process.exit,
+  };
+}
+
+function writeProcessHandlers(handlers: ProcessHandlers): void {
+  process.stdout.write = handlers.stdoutWrite;
+  process.stderr.write = handlers.stderrWrite;
+  console.error = handlers.consoleError;
+  process.exit = handlers.exit;
+}
+
+/**
+ * Baseline handlers: re-read at each install, so the fallback always targets
+ * the handlers the dispatch layer replaced, never ones stale from an earlier
+ * install. The module-load seed only keeps the binding defined.
+ */
+let baseline: ProcessHandlers = readProcessHandlers();
 
 /** Dispatch stdout to active capture context or baseline. */
 function dispatchStdout(chunk: string | Uint8Array): boolean {
@@ -45,7 +72,7 @@ function dispatchStdout(chunk: string | Uint8Array): boolean {
     );
     return true;
   }
-  return baselineStdoutWrite(chunk);
+  return baseline.stdoutWrite.call(process.stdout, chunk);
 }
 
 /** Dispatch stderr to active capture context or baseline. */
@@ -57,7 +84,7 @@ function dispatchStderr(chunk: string | Uint8Array): boolean {
     );
     return true;
   }
-  return baselineStderrWrite(chunk);
+  return baseline.stderrWrite.call(process.stderr, chunk);
 }
 
 /** Dispatch console.error to active capture context or baseline. */
@@ -70,7 +97,7 @@ function dispatchConsoleError(...args: unknown[]): void {
     ctx.stderrChunks.push(`${msg}\n`);
     return;
   }
-  baselineConsoleError(...args);
+  baseline.consoleError.apply(console, args);
 }
 
 /** Dispatch process.exit to active capture context or baseline. */
@@ -80,7 +107,7 @@ function dispatchExit(code?: number): never {
     ctx.exitCode = typeof code === "number" ? code : 0;
     return undefined as never;
   }
-  return baselineExit(code);
+  return baseline.exit.call(process, code);
 }
 
 /**
@@ -94,15 +121,31 @@ export function setExitCode(code: number): void {
   else process.exitCode = code;
 }
 
-/** Install dispatch layer once at module load. */
-let dispatchInstalled = false;
-function installDispatch(): void {
-  if (dispatchInstalled) return;
-  process.stdout.write = dispatchStdout as typeof process.stdout.write;
-  process.stderr.write = dispatchStderr as typeof process.stderr.write;
-  console.error = dispatchConsoleError;
-  process.exit = dispatchExit as typeof process.exit;
-  dispatchInstalled = true;
+const dispatchHandlers: ProcessHandlers = {
+  stdoutWrite: dispatchStdout as typeof process.stdout.write,
+  stderrWrite: dispatchStderr as typeof process.stderr.write,
+  consoleError: dispatchConsoleError,
+  exit: dispatchExit as typeof process.exit,
+};
+
+/** Captured runs in flight; the dispatch layer is installed while nonzero. */
+let activeCaptures = 0;
+
+/** Install the dispatch layer over the current handlers for the first run. */
+function acquireDispatch(): void {
+  if (activeCaptures === 0) {
+    baseline = readProcessHandlers();
+    writeProcessHandlers(dispatchHandlers);
+  }
+  activeCaptures++;
+}
+
+/** Restore the baseline handlers once the last active run settles. */
+function releaseDispatch(): void {
+  activeCaptures--;
+  if (activeCaptures === 0) {
+    writeProcessHandlers(baseline);
+  }
 }
 
 /**
@@ -117,32 +160,36 @@ export function emitTestErrorMarker(): void {
 }
 
 /**
- * Install the dispatch layer once, run `body` inside a fresh capture
- * context, and resolve with the assembled stdout, stderr, and exit code.
- * Concurrent invocations stay isolated through the capture context.
+ * Run `body` inside a fresh capture context with the dispatch layer
+ * installed, and resolve with the assembled stdout, stderr, and exit code.
+ * Concurrent invocations stay isolated through the capture context and share
+ * one installation, released when the last of them settles, even on a throw.
  */
 export async function runCapturedInvocation(
   body: (capture: InvocationCapture) => Promise<void>,
 ): Promise<CliResult> {
-  installDispatch();
-
   const ctx: CaptureContext = {
     stdoutChunks: [],
     stderrChunks: [],
     exitCode: 0,
   };
 
-  return captureStore.run(ctx, async () => {
-    await body({
-      appendStderr: (data: string) => {
-        ctx.stderrChunks.push(data);
-      },
-    });
+  acquireDispatch();
+  try {
+    return await captureStore.run(ctx, async () => {
+      await body({
+        appendStderr: (data: string) => {
+          ctx.stderrChunks.push(data);
+        },
+      });
 
-    return {
-      stdout: ctx.stdoutChunks.join(""),
-      stderr: ctx.stderrChunks.join("").trim(),
-      exitCode: ctx.exitCode,
-    };
-  });
+      return {
+        stdout: ctx.stdoutChunks.join(""),
+        stderr: ctx.stderrChunks.join("").trim(),
+        exitCode: ctx.exitCode,
+      };
+    });
+  } finally {
+    releaseDispatch();
+  }
 }

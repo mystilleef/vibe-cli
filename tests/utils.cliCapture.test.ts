@@ -5,19 +5,13 @@
  * branches: string and binary stream chunks, mixed-type console arguments,
  * exit-code capture without process termination, and the setExitCode seam.
  *
- * Spies are installed before the capture module is imported so its baseline
- * handlers bind to the spies, keeping every fallback write out of the real
- * process streams for a silent test run.
+ * Spies are installed before any captured run so the dispatch layer's
+ * baseline handlers bind to them, keeping every fallback write out of the
+ * real process streams for a silent test run. The dispatch-layer lifecycle
+ * is pinned too: installed only while a captured run is active.
  */
-import {
-  afterAll,
-  beforeAll,
-  describe,
-  expect,
-  mock,
-  spyOn,
-  test,
-} from "bun:test";
+import { afterAll, describe, expect, mock, spyOn, test } from "bun:test";
+import * as capture from "../src/utils/cliCapture.js";
 
 const stdoutSpy = spyOn(process.stdout, "write").mockImplementation(
   (() => true) as typeof process.stdout.write,
@@ -27,18 +21,25 @@ const stderrSpy = spyOn(process.stderr, "write").mockImplementation(
 );
 const consoleErrorSpy = spyOn(console, "error").mockImplementation(() => {});
 
-type CliCaptureModule = typeof import("../src/utils/cliCapture.js");
-
-let capture: CliCaptureModule;
-
-beforeAll(async () => {
-  // Dynamic import after spy installation so baseline handlers bind to spies.
-  capture = await import("../src/utils/cliCapture.js");
-});
-
 afterAll(() => {
   mock.restore();
 });
+
+/** The process handlers the dispatch layer replaces, as currently bound. */
+function currentHandlers() {
+  return {
+    stdoutWrite: process.stdout.write,
+    stderrWrite: process.stderr.write,
+    consoleError: console.error,
+    exit: process.exit,
+  };
+}
+
+/** Start a captured run that stays active until the returned release. */
+function holdCapturedRun() {
+  const { promise: held, resolve: release } = Promise.withResolvers<void>();
+  return { run: capture.runCapturedInvocation(() => held), release };
+}
 
 describe("runCapturedInvocation — in-capture dispatch", () => {
   test("routes stdout string writes into the captured stream only", async () => {
@@ -142,7 +143,8 @@ describe("runCapturedInvocation — in-capture dispatch", () => {
   });
 
   test("setExitCode outside a capture writes the process exit code", () => {
-    const priorExitCode = process.exitCode;
+    // Bun ignores `process.exitCode = undefined`; restore with a number.
+    const priorExitCode = process.exitCode ?? 0;
 
     try {
       capture.setExitCode(9);
@@ -150,6 +152,8 @@ describe("runCapturedInvocation — in-capture dispatch", () => {
     } finally {
       process.exitCode = priorExitCode;
     }
+
+    expect(process.exitCode ?? 0).toBe(priorExitCode);
   });
 
   test("appendStderr accumulates into the trimmed captured stderr", async () => {
@@ -158,5 +162,66 @@ describe("runCapturedInvocation — in-capture dispatch", () => {
     });
 
     expect(result.stderr).toBe("padded stderr");
+  });
+});
+
+describe("dispatch layer lifecycle", () => {
+  test("restores the replaced handlers once the captured run settles", async () => {
+    const before = currentHandlers();
+    let during: ReturnType<typeof currentHandlers> | undefined;
+
+    await capture.runCapturedInvocation(async () => {
+      during = currentHandlers();
+    });
+
+    expect(during?.stdoutWrite).not.toBe(before.stdoutWrite);
+    expect(during?.exit).not.toBe(before.exit);
+    expect(currentHandlers()).toEqual(before);
+  });
+
+  test("restores the replaced handlers when the body throws", async () => {
+    const before = currentHandlers();
+
+    await expect(
+      capture.runCapturedInvocation(async () => {
+        throw new Error("body failure");
+      }),
+    ).rejects.toThrow("body failure");
+
+    expect(currentHandlers()).toEqual(before);
+  });
+
+  test("keeps the dispatch layer installed until the last concurrent run settles", async () => {
+    const before = currentHandlers();
+    const first = holdCapturedRun();
+    const second = holdCapturedRun();
+
+    first.release();
+    await first.run;
+    expect(process.stdout.write).not.toBe(before.stdoutWrite);
+
+    second.release();
+    await second.run;
+    expect(currentHandlers()).toEqual(before);
+  });
+
+  test("falls back to the handlers current when the run started", async () => {
+    const replacement = mock(() => true);
+    process.stdout.write =
+      replacement as unknown as typeof process.stdout.write;
+
+    try {
+      const held = holdCapturedRun();
+      process.stdout.write("outside-capture\n");
+      held.release();
+      await held.run;
+
+      expect(replacement).toHaveBeenCalledWith("outside-capture\n");
+      expect(stdoutSpy).not.toHaveBeenCalledWith("outside-capture\n");
+      expect<unknown>(process.stdout.write).toBe(replacement);
+    } finally {
+      process.stdout.write =
+        stdoutSpy as unknown as typeof process.stdout.write;
+    }
   });
 });
